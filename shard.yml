@@ -1,0 +1,22 @@
+name: garnet-video
+version: 0.1.0
+
+authors:
+  - Stephen Belanger <admin@stephenbelanger.com>
+
+description: |
+  Frame-accurate video playback (MP4/ISO-BMFF reader, YUV420->RGBA8, StreamingTexture upload, audio ring, ECS component) for Garnet.
+
+dependencies:
+  garnet-graphics:
+    github: garnet-engine/graphics
+    branch: main
+  garnet-ecs:
+    github: garnet-engine/ecs
+    branch: main
+  garnet-content:
+    github: garnet-engine/content
+    branch: main
+
+crystal: ">= 1.19.1"
+license: MIT
