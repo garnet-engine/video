@@ -1,5 +1,7 @@
+require "kino"
 require "garnet-graphics"
 require "garnet-ecs"
 require "garnet-content"
-require "./garnet-video/mp4"
+require "./garnet-video/yuv_shader"
+require "./garnet-video/frame_texture"
 require "./garnet-video/player"

@@ -5,9 +5,12 @@ authors:
   - Stephen Belanger <admin@stephenbelanger.com>
 
 description: |
-  Frame-accurate video playback (MP4/ISO-BMFF reader, YUV420->RGBA8, StreamingTexture upload, audio ring, ECS component) for Garnet.
+  Video-only playback binding Kino decoded frames (NV12/I420/RGBA8) to Garnet textures (StreamingTexture, GPU YUV->RGB shader, ECS component, Content importer).
 
 dependencies:
+  kino:
+    github: garnet-engine/kino
+    branch: main
   garnet-graphics:
     github: garnet-engine/graphics
     branch: main

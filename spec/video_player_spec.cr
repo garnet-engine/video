@@ -14,19 +14,13 @@ private def solid_rgba(width : Int32, height : Int32, r : UInt8, g : UInt8, b : 
 end
 
 describe Garnet::Video do
-  it "parses ISO-BMFF MP4 containers and decodes frames accurately into StreamingTexture" do
-    red = solid_rgba(4, 4, 255_u8, 0_u8, 0_u8)
-    green = solid_rgba(4, 4, 0_u8, 255_u8, 0_u8)
-    blue = solid_rgba(4, 4, 0_u8, 0_u8, 255_u8)
-    mp4 = Garnet::Video::Mp4Writer.build_raw_mp4(4, 4, 10, [red, green, blue])
+  it "plays a Kino::Video::Frame sequence into a Garnet texture with looping, pause, and seek" do
+    red = Kino::Video::Frame.from_rgba(solid_rgba(4, 4, 255_u8, 0_u8, 0_u8), 4, 4, pts: 0.0, duration: 0.1, index: 0)
+    green = Kino::Video::Frame.from_rgba(solid_rgba(4, 4, 0_u8, 255_u8, 0_u8), 4, 4, pts: 0.1, duration: 0.1, index: 1)
+    blue = Kino::Video::Frame.from_rgba(solid_rgba(4, 4, 0_u8, 0_u8, 255_u8), 4, 4, pts: 0.2, duration: 0.1, index: 2)
 
-    decoder = Garnet::Video::Mp4Decoder.new(mp4)
-    decoder.width.should eq(4)
-    decoder.height.should eq(4)
-    decoder.frame_count.should eq(3)
-    decoder.duration.should be_close(0.3, 1e-6)
-
-    player = Garnet::Video::Player.new(decoder)
+    source = Garnet::Video::MemorySource.new(4, 4, [red, green, blue])
+    player = Garnet::Video::Player.new(source, looping: true)
     player.play
     player.frame_index.should eq(0)
 
@@ -35,7 +29,7 @@ describe Garnet::Video do
     rev.should be > 1_u64
     {captured[0], captured[1], captured[2], captured[3]}.should eq({255_u8, 0_u8, 0_u8, 255_u8})
 
-    # Advance to frame 1 (0.12s -> green)
+    # Advance to frame 1 (green)
     player.advance(0.12).should be_true
     player.frame_index.should eq(1)
     player.streaming_texture.upload_since(rev) { |pixels| captured.copy_from(pixels) }
@@ -51,33 +45,83 @@ describe Garnet::Video do
     player.frame_index.should eq(2)
     player.streaming_texture.upload_since(0_u64) { |pixels| captured.copy_from(pixels) }
     {captured[0], captured[1], captured[2]}.should eq({0_u8, 0_u8, 255_u8})
+
+    # Resume and loop back to frame 0 (red)
+    player.play
+    player.advance(0.1).should be_true
+    player.frame_index.should eq(0)
   end
 
-  it "converts YUV420p planes to RGBA8 and feeds synchronized PCM audio into AudioRing" do
-    y = Bytes.new(16, 235_u8)
-    u = Bytes.new(4, 128_u8)
-    v = Bytes.new(4, 128_u8)
-    rgba = Bytes.new(64)
-    Garnet::Video::ColorConvert.yuv420_to_rgba(y, u, v, 4, 4, rgba)
-    rgba[0].should eq(235_u8)
-    rgba[1].should eq(235_u8)
-    rgba[2].should eq(235_u8)
-    rgba[3].should eq(255_u8)
+  it "binds planar NV12 and I420 frames and exposes GPU YUV shader params" do
+    y_plane = Bytes.new(16, 235_u8)
+    uv_plane = Bytes.new(8, 128_u8)
+    nv12 = Kino::Video::Frame.new(
+      4, 4, Kino::Video::PixelFormat::NV12,
+      [y_plane, uv_plane], [4, 4],
+      color_space: Kino::Video::ColorSpace::BT709,
+      color_range: Kino::Video::ColorRange::Limited,
+    )
 
-    frames = [
-      Garnet::Video::DecodedFrame.new(0, 0.0, 0.05, solid_rgba(2, 2, 10_u8, 20_u8, 30_u8), [0.25_f32, -0.25_f32]),
-      Garnet::Video::DecodedFrame.new(1, 0.05, 0.05, solid_rgba(2, 2, 40_u8, 50_u8, 60_u8), [0.5_f32, -0.5_f32]),
-    ]
-    player = Garnet::Video::Player.new(Garnet::Video::MemoryDecoder.new(2, 2, frames), looping: true)
-    player.play
-    player.audio_ring.drain(2).should eq([0.25_f32, -0.25_f32])
+    ft = Garnet::Video::FrameTexture.new(4, 4)
+    ft.upload(nv12)
+    ft.last_pixel_format.should eq(Kino::Video::PixelFormat::NV12)
+    ft.frames_uploaded.should eq(1_u64)
 
-    player.advance(0.06).should be_true
-    player.frame_index.should eq(1)
-    player.audio_ring.drain(2).should eq([0.5_f32, -0.5_f32])
+    captured = Bytes.new(64)
+    ft.streaming_texture.upload_since(0_u64) { |pixels| captured.copy_from(pixels) }
+    captured[0].should be >= 250_u8
+    captured[1].should be >= 250_u8
+    captured[2].should be >= 250_u8
+    captured[3].should eq(255_u8)
 
-    # Looping wraps back to frame 0
-    player.advance(0.05).should be_true
-    player.frame_index.should eq(0)
+    params = ft.shader_params
+    params.y_offset.should be_close(16.0_f32 / 255.0_f32, 1e-4_f32)
+    Garnet::Video::YuvShader::MSL_NV12.should contain("yuv_nv12_to_rgba")
+    Garnet::Video::YuvShader::WGSL_NV12.should contain("yuv_nv12_to_rgba")
+    Garnet::Video::YuvShader::GLSL_NV12.should contain("u_tex_y")
+  end
+
+  it "decodes real H.264 MP4 streams via Kino::Video::Decoder into a Garnet texture" do
+    width = 64
+    height = 48
+    fps = 15
+    mp4_io = IO::Memory.new
+    rec = Kino::Recorder.new(mp4_io, width: width, height: height, fps: fps, gop_size: 5, accept_audio: false, fragmented: false)
+    rgb = Bytes.new(width * height * 3)
+    5.times do |frame_idx|
+      height.times do |row|
+        width.times do |col|
+          off = (row * width + col) * 3
+          rgb[off] = ((col * 4 + frame_idx * 30) & 0xFF).to_u8
+          rgb[off + 1] = ((row * 5) & 0xFF).to_u8
+          rgb[off + 2] = 100_u8
+        end
+      end
+      rec.write_rgb(rgb, width, height)
+    end
+    rec.finish
+    mp4_bytes = mp4_io.to_slice
+
+    [false, true].each do |use_hw|
+      player = Garnet::Video::Player.open(mp4_bytes, hardware: use_hw)
+      begin
+        player.width.should eq(width)
+        player.height.should eq(height)
+        player.play
+        player.frame_index.should eq(0)
+
+        captured = Bytes.new(width * height * 4)
+        rev = player.streaming_texture.upload_since(0_u64) { |pixels| captured.copy_from(pixels) }
+        rev.should be > 1_u64
+        captured.any? { |byte| byte != 0_u8 && byte != 255_u8 }.should be_true
+
+        player.advance(0.15).should be_true
+        player.frame_index.should be >= 1
+        player.seek(0.0)
+        player.frame_index.should eq(0)
+      ensure
+        player.close
+      end
+    end
   end
 end
