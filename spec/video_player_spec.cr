@@ -79,6 +79,60 @@ describe Garnet::Video do
     Garnet::Video::YuvShader::MSL_NV12.should contain("yuv_nv12_to_rgba")
     Garnet::Video::YuvShader::WGSL_NV12.should contain("yuv_nv12_to_rgba")
     Garnet::Video::YuvShader::GLSL_NV12.should contain("u_tex_y")
+    Garnet::Video::YuvShader::HLSL_NV12.should contain("yuv_nv12_to_rgba")
+  end
+
+  it "uploads planar NV12/I420 frames directly to GPU Y/UV textures with CanvasShaderPass when gpu_yuv: true" do
+    y_plane = Bytes.new(16, 200_u8)
+    uv_plane = Bytes[90_u8, 170_u8, 90_u8, 170_u8, 90_u8, 170_u8, 90_u8, 170_u8]
+    nv12 = Kino::Video::Frame.new(
+      4, 4, Kino::Video::PixelFormat::NV12,
+      [y_plane, uv_plane], [4, 4],
+      color_space: Kino::Video::ColorSpace::BT709,
+      color_range: Kino::Video::ColorRange::Limited,
+    )
+
+    ft = Garnet::Video::FrameTexture.new(4, 4, gpu_yuv: true)
+    ft.upload(nv12)
+    ft.gpu_yuv_active?.should be_true
+    ft.gpu_yuv_frames.should eq(1_u64)
+    # CPU RGBA texture was never written.
+    ft.streaming_texture.revision.should eq(1_u64)
+
+    y_pixels = Bytes.new(64)
+    uv_pixels = Bytes.new(16)
+    (ft.y_streaming_texture || raise "missing y").upload_since(0_u64) { |pixels| y_pixels.copy_from(pixels) }
+    (ft.uv_streaming_texture || raise "missing uv").upload_since(0_u64) { |pixels| uv_pixels.copy_from(pixels) }
+    y_pixels[0].should eq(200_u8)
+    {uv_pixels[0], uv_pixels[1]}.should eq({90_u8, 170_u8})
+
+    mat = ft.material
+    mat.effect.should be_a(Garnet::Graphics::CanvasShaderPass)
+    mat.secondary_texture.should eq(ft.uv_texture)
+    packed = Garnet::Graphics::Draw2DUniforms.new.params(mat)
+    packed.size.should eq(32)
+    IO::ByteFormat::LittleEndian.decode(Float32, packed[0, 4]).should be_close(ft.shader_params.y_offset, 1e-5_f32)
+    IO::ByteFormat::LittleEndian.decode(Float32, packed[4, 4]).should be_close(ft.shader_params.y_scale, 1e-5_f32)
+
+    # I420 interleaves U and V planes into RG chroma texture.
+    u_plane = Bytes.new(4, 60_u8)
+    v_plane = Bytes.new(4, 210_u8)
+    i420 = Kino::Video::Frame.new(
+      4, 4, Kino::Video::PixelFormat::I420,
+      [y_plane, u_plane, v_plane], [4, 2, 2],
+      color_space: Kino::Video::ColorSpace::BT601,
+      color_range: Kino::Video::ColorRange::Full,
+    )
+    ft.upload(i420)
+    ft.gpu_yuv_frames.should eq(2_u64)
+    (ft.uv_streaming_texture || raise "missing uv").upload_since(0_u64) { |pixels| uv_pixels.copy_from(pixels) }
+    {uv_pixels[0], uv_pixels[1]}.should eq({60_u8, 210_u8})
+
+    # RGBA8 frame falls back cleanly to standard RGBA material.
+    rgba = Kino::Video::Frame.from_rgba(solid_rgba(4, 4, 12_u8, 34_u8, 56_u8), 4, 4)
+    ft.upload(rgba)
+    ft.gpu_yuv_active?.should be_false
+    ft.material.effect.should be_nil
   end
 
   it "decodes real H.264 MP4 streams via Kino::Video::Decoder into a Garnet texture" do

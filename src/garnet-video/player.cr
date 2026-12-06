@@ -140,21 +140,24 @@ module Garnet::Video
 
     @next_queued : Kino::Video::Frame? = nil
 
-    def initialize(@source : Source, *, @looping : Bool = false, mipmaps : Bool = false)
-      @frame_texture = FrameTexture.new(@source.width, @source.height, mipmaps: mipmaps)
+    def initialize(@source : Source, *, @looping : Bool = false, mipmaps : Bool = false, gpu_yuv : Bool = false)
+      @frame_texture = FrameTexture.new(@source.width, @source.height, mipmaps: mipmaps, gpu_yuv: gpu_yuv)
     end
 
     # Convenience constructor playing directly from any `IO` video stream via `Kino::Video::Decoder`.
-    def self.open(io : IO, *, looping : Bool = false, hardware : Bool = true, mipmaps : Bool = false) : Player
-      new(KinoSource.new(io, hardware: hardware), looping: looping, mipmaps: mipmaps)
+    def self.open(io : IO, *, looping : Bool = false, hardware : Bool = true,
+                  mipmaps : Bool = false, gpu_yuv : Bool = false) : Player
+      new(KinoSource.new(io, hardware: hardware), looping: looping, mipmaps: mipmaps, gpu_yuv: gpu_yuv)
     end
 
-    def self.open(bytes : Bytes, *, looping : Bool = false, hardware : Bool = true, mipmaps : Bool = false) : Player
-      new(KinoSource.new(bytes, hardware: hardware), looping: looping, mipmaps: mipmaps)
+    def self.open(bytes : Bytes, *, looping : Bool = false, hardware : Bool = true,
+                  mipmaps : Bool = false, gpu_yuv : Bool = false) : Player
+      new(KinoSource.new(bytes, hardware: hardware), looping: looping, mipmaps: mipmaps, gpu_yuv: gpu_yuv)
     end
 
-    def self.load(content : Garnet::Content::Source, *, looping : Bool = false, hardware : Bool = true, mipmaps : Bool = false) : Player
-      new(KinoSource.load(content, hardware: hardware), looping: looping, mipmaps: mipmaps)
+    def self.load(content : Garnet::Content::Source, *, looping : Bool = false, hardware : Bool = true,
+                  mipmaps : Bool = false, gpu_yuv : Bool = false) : Player
+      new(KinoSource.load(content, hardware: hardware), looping: looping, mipmaps: mipmaps, gpu_yuv: gpu_yuv)
     end
 
     def streaming_texture : Graphics::StreamingTexture
@@ -167,6 +170,14 @@ module Garnet::Video
 
     def region : Graphics::TextureRegion
       @frame_texture.region
+    end
+
+    def material : Graphics::Material
+      @frame_texture.material
+    end
+
+    def gpu_yuv_active? : Bool
+      @frame_texture.gpu_yuv_active?
     end
 
     def width : Int32
