@@ -127,5 +127,54 @@ module Garnet::Video
         frag_color = vec4(clamp(rgb, 0.0, 1.0), 1.0);
       }
       GLSL
+
+    # HLSL SM 5.1 fragment shader converting NV12 (Y + UV) to RGBA8 (D3D12).
+    HLSL_NV12 = <<-HLSL
+      Texture2D tex_y  : register(t0);
+      Texture2D tex_uv : register(t1);
+      SamplerState samp : register(s0);
+      cbuffer YuvParams : register(b4) {
+        float y_offset;
+        float y_scale;
+        float cr_to_r;
+        float cb_to_g;
+        float cr_to_g;
+        float cb_to_b;
+      };
+
+      float4 yuv_nv12_to_rgba(float2 uv : TEXCOORD0) : SV_Target {
+        float y = (tex_y.Sample(samp, uv).r - y_offset) * y_scale;
+        float2 cbcr = tex_uv.Sample(samp, uv).rg - float2(0.5, 0.5);
+        float3 rgb = float3(
+          y + cr_to_r * cbcr.y,
+          y - cb_to_g * cbcr.x - cr_to_g * cbcr.y,
+          y + cb_to_b * cbcr.x
+        );
+        return float4(saturate(rgb), 1.0);
+      }
+      HLSL
+
+    # Builds a `Graphics::CanvasShader2D` configured with *params* for GPU NV12
+    # (Y + UV plane) conversion across Metal, OpenGL, and D3D12 backends.
+    def self.shader(params : Params) : Graphics::CanvasShader2D
+      Graphics::CanvasShader2D.new(
+        "yuv_nv12_to_rgba",
+        glsl: GLSL_NV12,
+        metal: MSL_NV12,
+        hlsl: HLSL_NV12,
+      )
+        .with_param("y_offset", params.y_offset)
+        .with_param("y_scale", params.y_scale)
+        .with_param("cr_to_r", params.cr_to_r)
+        .with_param("cb_to_g", params.cb_to_g)
+        .with_param("cr_to_g", params.cr_to_g)
+        .with_param("cb_to_b", params.cb_to_b)
+    end
+
+    # Builds a `Graphics::CanvasShaderPass` binding *uv_texture* as the secondary
+    # chroma texture (`maskImage` slot 1) and packing *params* into the uniform buffer.
+    def self.pass(uv_texture : Graphics::Texture, params : Params) : Graphics::CanvasShaderPass
+      shader(params).pass(secondary: uv_texture)
+    end
   end
 end
