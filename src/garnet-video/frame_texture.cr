@@ -125,7 +125,7 @@ module Garnet::Video
     private def upload_iosurface_planes(surface : Kino::Video::NativeSurface) : Nil
       y_tex = @y_streaming_texture || return
       uv_tex = @uv_streaming_texture || return
-      keep = -> { surface; nil }
+      keep = -> { surface.io_surface; nil }
       y_tex.update_iosurface(surface.io_surface, 0, keepalive: keep)
       uv_tex.update_iosurface(surface.io_surface, 1, keepalive: keep)
     end
