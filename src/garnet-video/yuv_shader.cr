@@ -102,29 +102,37 @@ module Garnet::Video
       }
       WGSL
 
-    # GLSL 330 core fragment shader converting NV12 (Y + UV) to RGBA8 (OpenGL).
+    # GLSL 330 core fragment shader converting NV12 (Y + UV) to linear RGBA8 (OpenGL Draw2D).
     GLSL_NV12 = <<-GLSL
       #version 330 core
-      in vec2 v_uv;
-      out vec4 frag_color;
-      uniform sampler2D u_tex_y;
-      uniform sampler2D u_tex_uv;
-      uniform float u_y_offset;
-      uniform float u_y_scale;
-      uniform float u_cr_to_r;
-      uniform float u_cb_to_g;
-      uniform float u_cr_to_g;
-      uniform float u_cb_to_b;
+      in vec2 garnet_varying0;
+      layout(location = 0) out vec4 frag_color;
+      uniform sampler2D garnet_sampler0;
+      uniform sampler2D garnet_sampler1;
+      layout(std140) uniform garnet_block4 {
+        float u_y_offset;
+        float u_y_scale;
+        float u_cr_to_r;
+        float u_cb_to_g;
+        float u_cr_to_g;
+        float u_cb_to_b;
+      };
+
+      vec3 srgb_to_linear(vec3 c) {
+        vec3 lo = c / 12.92;
+        vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+        return mix(lo, hi, step(vec3(0.04045), c));
+      }
 
       void main() {
-        float y = (texture(u_tex_y, v_uv).r - u_y_offset) * u_y_scale;
-        vec2 cbcr = texture(u_tex_uv, v_uv).rg - vec2(0.5, 0.5);
-        vec3 rgb = vec3(
+        float y = (texture(garnet_sampler0, garnet_varying0).r - u_y_offset) * u_y_scale;
+        vec2 cbcr = texture(garnet_sampler1, garnet_varying0).rg - vec2(0.5, 0.5);
+        vec3 rgb = clamp(vec3(
           y + u_cr_to_r * cbcr.y,
           y - u_cb_to_g * cbcr.x - u_cr_to_g * cbcr.y,
           y + u_cb_to_b * cbcr.x
-        );
-        frag_color = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+        ), 0.0, 1.0);
+        frag_color = vec4(srgb_to_linear(rgb), 1.0);
       }
       GLSL
 

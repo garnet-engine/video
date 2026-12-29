@@ -21,6 +21,8 @@ module Garnet::Video
     getter last_color_range : Kino::Video::ColorRange = Kino::Video::ColorRange::Limited
     getter frames_uploaded : UInt64 = 0_u64
     getter gpu_yuv_frames : UInt64 = 0_u64
+    @cached_yuv_key : Tuple(Kino::Video::ColorSpace, Kino::Video::ColorRange)? = nil
+    @cached_yuv_material : Graphics::Material? = nil
 
     def initialize(@width : Int32, @height : Int32, *, mipmaps : Bool = false, @gpu_yuv : Bool = false)
       raise ArgumentError.new("Video texture dimensions must be positive") unless @width > 0 && @height > 0
@@ -28,8 +30,16 @@ module Garnet::Video
       if @gpu_yuv
         chroma_w = (@width + 1) // 2
         chroma_h = (@height + 1) // 2
-        @y_streaming_texture = Graphics::StreamingTexture.new(@width, @height, color_space: Graphics::ColorSpace::Linear)
-        @uv_streaming_texture = Graphics::StreamingTexture.new(chroma_w, chroma_h, color_space: Graphics::ColorSpace::Linear)
+        @y_streaming_texture = Graphics::StreamingTexture.new(
+          @width, @height,
+          color_space: Graphics::ColorSpace::Linear,
+          format: Graphics::ColorFormat::R8,
+        )
+        @uv_streaming_texture = Graphics::StreamingTexture.new(
+          chroma_w, chroma_h,
+          color_space: Graphics::ColorSpace::Linear,
+          format: Graphics::ColorFormat::RG8,
+        )
       end
     end
 
@@ -66,8 +76,15 @@ module Garnet::Video
     # half-resolution UV texture + `YuvShader::Params` via `CanvasShaderPass`.
     def material : Graphics::Material
       if @gpu_yuv_active && (y_tex = @y_streaming_texture) && (uv_tex = @uv_streaming_texture)
+        key = {@last_color_space, @last_color_range}
+        if @cached_yuv_key == key && (cached = @cached_yuv_material)
+          return cached
+        end
         pass = YuvShader.pass(uv_tex.texture, shader_params)
-        Graphics::Material.new(y_tex.region, Graphics::Sampler.new(Graphics::Filter::Linear), effect: pass)
+        mat = Graphics::Material.new(y_tex.region, Graphics::Sampler.new(Graphics::Filter::Linear), effect: pass)
+        @cached_yuv_key = key
+        @cached_yuv_material = mat
+        mat
       else
         Graphics::Material.new(region, Graphics::Sampler.new(Graphics::Filter::Linear))
       end
@@ -89,7 +106,11 @@ module Garnet::Video
       @last_color_range = frame.color_range
 
       if @gpu_yuv && (frame.pixel_format.nv12? || frame.pixel_format.i420?)
-        upload_yuv_planes(frame)
+        if surface = frame.native_surface
+          upload_iosurface_planes(surface)
+        else
+          upload_yuv_planes(frame)
+        end
         @gpu_yuv_active = true
         @gpu_yuv_frames &+= 1
       else
@@ -99,6 +120,14 @@ module Garnet::Video
         end
       end
       @frames_uploaded &+= 1
+    end
+
+    private def upload_iosurface_planes(surface : Kino::Video::NativeSurface) : Nil
+      y_tex = @y_streaming_texture || return
+      uv_tex = @uv_streaming_texture || return
+      keep = -> { surface.io_surface; nil }
+      y_tex.update_iosurface(surface.io_surface, 0, keepalive: keep)
+      uv_tex.update_iosurface(surface.io_surface, 1, keepalive: keep)
     end
 
     private def upload_yuv_planes(frame : Kino::Video::Frame) : Nil
@@ -125,16 +154,11 @@ module Garnet::Video
     end
 
     private def pack_luma_plane(src : Bytes, stride : Int32, dst : Bytes) : Nil
-      @height.times do |row|
-        src_row = row * stride
-        dst_row = row * @width * 4
-        @width.times do |col|
-          luma = src.unsafe_fetch(src_row + col)
-          off = dst_row + col * 4
-          dst.unsafe_put(off, luma)
-          dst.unsafe_put(off + 1, luma)
-          dst.unsafe_put(off + 2, luma)
-          dst.unsafe_put(off + 3, 255_u8)
+      if stride == @width
+        dst[0, @width * @height].copy_from(src[0, @width * @height])
+      else
+        @height.times do |row|
+          dst[row * @width, @width].copy_from(src[row * stride, @width])
         end
       end
     end
@@ -142,16 +166,12 @@ module Garnet::Video
     private def pack_nv12_chroma(src : Bytes, stride : Int32, dst : Bytes) : Nil
       chroma_w = (@width + 1) // 2
       chroma_h = (@height + 1) // 2
-      chroma_h.times do |row|
-        src_row = row * stride
-        dst_row = row * chroma_w * 4
-        chroma_w.times do |col|
-          src_off = src_row + col * 2
-          dst_off = dst_row + col * 4
-          dst.unsafe_put(dst_off, src.unsafe_fetch(src_off))
-          dst.unsafe_put(dst_off + 1, src.unsafe_fetch(src_off + 1))
-          dst.unsafe_put(dst_off + 2, 0_u8)
-          dst.unsafe_put(dst_off + 3, 255_u8)
+      row_bytes = chroma_w * 2
+      if stride == row_bytes
+        dst[0, row_bytes * chroma_h].copy_from(src[0, row_bytes * chroma_h])
+      else
+        chroma_h.times do |row|
+          dst[row * row_bytes, row_bytes].copy_from(src[row * stride, row_bytes])
         end
       end
     end
@@ -159,16 +179,16 @@ module Garnet::Video
     private def pack_i420_chroma(u_src : Bytes, u_stride : Int32, v_src : Bytes, v_stride : Int32, dst : Bytes) : Nil
       chroma_w = (@width + 1) // 2
       chroma_h = (@height + 1) // 2
+      dst_ptr = dst.to_unsafe
+      u_ptr = u_src.to_unsafe
+      v_ptr = v_src.to_unsafe
       chroma_h.times do |row|
-        u_row = row * u_stride
-        v_row = row * v_stride
-        dst_row = row * chroma_w * 4
+        u_row = u_ptr + row * u_stride
+        v_row = v_ptr + row * v_stride
+        d_row = dst_ptr + row * chroma_w * 2
         chroma_w.times do |col|
-          dst_off = dst_row + col * 4
-          dst.unsafe_put(dst_off, u_src.unsafe_fetch(u_row + col))
-          dst.unsafe_put(dst_off + 1, v_src.unsafe_fetch(v_row + col))
-          dst.unsafe_put(dst_off + 2, 0_u8)
-          dst.unsafe_put(dst_off + 3, 255_u8)
+          d_row[col * 2] = u_row[col]
+          d_row[col * 2 + 1] = v_row[col]
         end
       end
     end

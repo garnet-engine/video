@@ -78,7 +78,7 @@ describe Garnet::Video do
     params.y_offset.should be_close(16.0_f32 / 255.0_f32, 1e-4_f32)
     Garnet::Video::YuvShader::MSL_NV12.should contain("yuv_nv12_to_rgba")
     Garnet::Video::YuvShader::WGSL_NV12.should contain("yuv_nv12_to_rgba")
-    Garnet::Video::YuvShader::GLSL_NV12.should contain("u_tex_y")
+    Garnet::Video::YuvShader::GLSL_NV12.should contain("garnet_sampler0")
     Garnet::Video::YuvShader::HLSL_NV12.should contain("yuv_nv12_to_rgba")
   end
 
