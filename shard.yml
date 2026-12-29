@@ -9,7 +9,7 @@ description: |
 
 dependencies:
   kino:
-    github: garnet-engine/kino
+    github: kino-cr/kino
     branch: main
   garnet-graphics:
     github: garnet-engine/graphics
