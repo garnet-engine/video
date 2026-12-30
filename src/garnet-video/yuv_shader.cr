@@ -43,10 +43,14 @@ module Garnet::Video
       end
     end
 
-    # Metal Shading Language (MSL) fragment shader converting NV12 (Y + UV) to RGBA8.
+    # Metal Shading Language (MSL) fragment shader converting NV12 (Y + UV) to linear RGBA8.
     MSL_NV12 = <<-MSL
       #include <metal_stdlib>
       using namespace metal;
+
+      struct YuvIn {
+        float2 uv [[user(locn0)]];
+      };
 
       struct YuvParams {
         float y_offset;
@@ -57,19 +61,25 @@ module Garnet::Video
         float cb_to_b;
       };
 
+      static inline float3 srgb_to_linear(float3 c) {
+        float3 lo = c / 12.92;
+        float3 hi = pow((c + 0.055) / 1.055, float3(2.4));
+        return select(lo, hi, c >= 0.04045);
+      }
+
       fragment float4 yuv_nv12_to_rgba(
-        float2 uv [[stage_in]],
+        YuvIn in [[stage_in]],
         texture2d<float> tex_y [[texture(0)]],
         texture2d<float> tex_uv [[texture(1)]],
         sampler samp [[sampler(0)]],
-        constant YuvParams &params [[buffer(0)]]
+        constant YuvParams &params [[buffer(4)]]
       ) {
-        float y = (tex_y.sample(samp, uv).r - params.y_offset) * params.y_scale;
-        float2 cbcr = tex_uv.sample(samp, uv).rg - float2(0.5, 0.5);
+        float y = (tex_y.sample(samp, in.uv).r - params.y_offset) * params.y_scale;
+        float2 cbcr = tex_uv.sample(samp, in.uv).rg - float2(0.5, 0.5);
         float r = y + params.cr_to_r * cbcr.y;
         float g = y - params.cb_to_g * cbcr.x - params.cr_to_g * cbcr.y;
         float b = y + params.cb_to_b * cbcr.x;
-        return float4(saturate(float3(r, g, b)), 1.0);
+        return float4(srgb_to_linear(saturate(float3(r, g, b))), 1.0);
       }
       MSL
 
